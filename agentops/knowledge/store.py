@@ -10,8 +10,6 @@ import re
 from typing import Dict, List, Optional, Union
 from uuid import uuid4
 
-from dotenv import load_dotenv
-
 import chromadb
 from chromadb.api.types import Documents, EmbeddingFunction, Embeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -20,8 +18,6 @@ from pypdf import PdfReader
 from agentops.config import get_logger, get_secret
 from agentops.knowledge.runbooks import BUILTIN_RUNBOOKS
 from agentops.schemas.state import RetrievedDocument
-
-load_dotenv()
 
 logger = get_logger(__name__)
 
@@ -54,9 +50,9 @@ class HashEmbeddingFunction(EmbeddingFunction[Documents]):
 
 
 class GeminiChromaEmbeddingFunction(EmbeddingFunction[Documents]):
-    """ChromaDB EmbeddingFunction backed by GoogleGenerativeAIEmbeddings."""
+    """ChromaDB EmbeddingFunction backed by GoogleGenerativeAIEmbeddings with safe fallback."""
 
-    def __init__(self, api_key: str, model: str = "models/text-embedding-004") -> None:
+    def __init__(self, api_key: str, model: str = "models/gemini-embedding-001") -> None:
         from langchain_google_genai import GoogleGenerativeAIEmbeddings
 
         self._embedder = GoogleGenerativeAIEmbeddings(
@@ -102,11 +98,20 @@ class KnowledgeBaseManager:
     def _select_embedding_fn(use_gemini_embeddings: bool) -> EmbeddingFunction[Documents]:
         if use_gemini_embeddings:
             api_key = get_secret("GEMINI_API_KEY")
-            if api_key and api_key != "your-gemini-api-key-here":
-                try:
-                    return GeminiChromaEmbeddingFunction(api_key=api_key)
-                except Exception as exc:
-                    logger.warning("Gemini embeddings unavailable (%s); using HashEmbeddingFunction.", exc)
+            if api_key and api_key.strip() != "your-gemini-api-key-here":
+                for model_name in ("models/gemini-embedding-001", "models/text-embedding-004"):
+                    try:
+                        fn = GeminiChromaEmbeddingFunction(api_key=api_key, model=model_name)
+                        # Verify embedding endpoint works before binding to ChromaDB collection
+                        fn(["healthcheck"])
+                        logger.info("Using Gemini embeddings model: %s", model_name)
+                        return fn
+                    except Exception as exc:
+                        logger.warning(
+                            "Gemini embeddings (%s) unavailable (%s); trying fallback.",
+                            model_name,
+                            exc,
+                        )
         return HashEmbeddingFunction()
 
     @staticmethod
