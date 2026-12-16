@@ -7,6 +7,7 @@ import io
 import math
 import os
 import re
+import threading
 from typing import Dict, List, Optional, Union
 from uuid import uuid4
 
@@ -23,6 +24,7 @@ logger = get_logger(__name__)
 
 ALLOWED_DOC_EXTENSIONS = {".pdf", ".txt", ".md"}
 _TOKEN_RE = re.compile(r"[a-z0-9_]+")
+_CHROMA_CLIENT_LOCK = threading.Lock()
 
 
 class HashEmbeddingFunction(EmbeddingFunction[Documents]):
@@ -73,16 +75,23 @@ class KnowledgeBaseManager:
         use_gemini_embeddings: bool = True,
         seed_builtin: bool = True,
     ) -> None:
-        self._client = chromadb.EphemeralClient()
         self._collection_name = collection_name or f"agentops_kb_{uuid4().hex[:8]}"
         self._embedding_fn: EmbeddingFunction[Documents] = self._select_embedding_fn(
             use_gemini_embeddings=use_gemini_embeddings
         )
-        self._collection = self._client.get_or_create_collection(
-            name=self._collection_name,
-            embedding_function=self._embedding_fn,
-            metadata={"hnsw:space": "cosine"},
-        )
+        with _CHROMA_CLIENT_LOCK:
+            try:
+                self._client = chromadb.EphemeralClient()
+            except (KeyError, AttributeError, ValueError):
+                from chromadb.api.shared_system_client import SharedSystemClient
+
+                SharedSystemClient.clear_system_cache()
+                self._client = chromadb.EphemeralClient()
+            self._collection = self._client.get_or_create_collection(
+                name=self._collection_name,
+                embedding_function=self._embedding_fn,
+                metadata={"hnsw:space": "cosine"},
+            )
         self._splitter = RecursiveCharacterTextSplitter(
             chunk_size=600,
             chunk_overlap=80,
